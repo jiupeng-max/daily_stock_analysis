@@ -95,6 +95,11 @@ class TrendAnalysisResult:
     signal_score: int = 0            # 综合评分 0-100
     signal_reasons: List[str] = field(default_factory=list)
     risk_factors: List[str] = field(default_factory=list)
+
+    # 形态识别（上升三角形 / 下降趋势线突破 等）
+    pattern_name: str = ""           # 形态名称，无则为空
+    pattern_score: float = 0.0       # 形态评分 0-100
+    pattern_breakout: bool = False   # 是否确认突破
     
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -119,6 +124,9 @@ class TrendAnalysisResult:
             'signal_score': self.signal_score,
             'signal_reasons': self.signal_reasons,
             'risk_factors': self.risk_factors,
+            'pattern_name': self.pattern_name,
+            'pattern_score': self.pattern_score,
+            'pattern_breakout': self.pattern_breakout,
         }
 
 
@@ -186,11 +194,46 @@ class StockTrendAnalyzer:
         
         # 4. 支撑压力分析
         self._analyze_support_resistance(df, result)
-        
-        # 5. 生成买入信号
+
+        # 5. 形态识别（上升三角形 / 下降趋势线突破）
+        self._detect_patterns(df, result)
+
+        # 6. 生成买入信号
         self._generate_signal(result)
         
         return result
+
+    def _detect_patterns(self, df: pd.DataFrame, result: TrendAnalysisResult) -> None:
+        """
+        调用 pattern_detector 扫描趋势线形态
+
+        形态命中会：
+        - 将最佳形态名称 / 评分 / 是否突破写入结果
+        - 作为 signal_reasons 补充一条说明
+        """
+        try:
+            from pattern_detector import detect_patterns  # 延迟导入避免循环
+        except Exception as exc:
+            logger.debug(f"pattern_detector 不可用: {exc}")
+            return
+
+        try:
+            pr = detect_patterns(df)
+        except Exception as exc:
+            logger.warning(f"{result.code} 形态识别异常: {exc}")
+            return
+
+        best = pr.best
+        if not best:
+            return
+        result.pattern_name = best.pattern_type.value
+        result.pattern_score = float(best.score)
+        result.pattern_breakout = bool(best.breakout)
+
+        tag = "✅ 放量突破" if best.breakout else "🔎 形态构建中"
+        result.signal_reasons.append(
+            f"{tag} {best.pattern_type.value}(评分 {best.score:.0f})"
+        )
     
     def _calculate_mas(self, df: pd.DataFrame) -> pd.DataFrame:
         """计算均线"""
@@ -423,6 +466,12 @@ class StockTrendAnalyzer:
         if result.support_ma10:
             score += 5
             reasons.append("✅ MA10支撑有效")
+
+        # === 形态加分（最多 +10 分，仅在放量突破时）===
+        if result.pattern_breakout and result.pattern_score >= 70:
+            bonus = min(10, int(result.pattern_score / 10))
+            score += bonus
+            reasons.append(f"✅ {result.pattern_name}放量突破，形态加分 +{bonus}")
         
         # === 综合判断 ===
         result.signal_score = score
